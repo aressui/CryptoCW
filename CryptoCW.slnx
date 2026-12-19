@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Client/Client.csproj" />
+    <Project Path="src/Crypto/Crypto.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Crypto.Tests/Crypto.Tests.csproj" />
+  </Folder>
+</Solution>
