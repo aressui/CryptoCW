@@ -21,7 +21,7 @@ public class FileCryptoServiceTests{
         EncryptionMode[] modes = Enum.GetValues<EncryptionMode>();
         PaddingMode[] paddingModes = Enum.GetValues<PaddingMode>();
 
-        int[] fileSizes = { 0, 37, 150000 };
+        int[] fileSizes = { 0, 1, 15, 16, 17, 37, 65535, 65536, 65537, 150000 };
 
         string directory = CreateTestDirectory();
 
@@ -31,6 +31,8 @@ public class FileCryptoServiceTests{
                     foreach (PaddingMode paddingMode in paddingModes){
                         foreach (int fileSize in fileSizes){
                             byte[] original = RandomNumberGenerator.GetBytes(fileSize);
+                            if (fileSize >= 15 && fileSize != 37 && fileSize != 150000)
+                                Array.Clear(original, fileSize - 12, 12);
 
                             string inputPath = Path.Combine(directory, "input.bin");
                             string encryptedPath = Path.Combine(directory, "encrypted.bin");
