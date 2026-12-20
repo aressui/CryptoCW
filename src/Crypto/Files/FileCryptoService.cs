@@ -42,6 +42,7 @@ public static class FileCryptoService{
             hmac.AppendData(iv);
         }
 
+        using var prepared = cipher.Prepare(key);
         byte[] previousBlock = iv == null ? new byte[BlockSize] : (byte[])iv.Clone();
         byte[] previousPlainBlock = new byte[BlockSize];
         ulong blockIndex = 0;
@@ -51,7 +52,7 @@ public static class FileCryptoService{
                 byte[] buffer = new byte[BufferSize];
                 await input.ReadExactlyAsync(buffer, cancellationToken);
 
-                byte[] encrypted = ProcessBlockMode(buffer, cipher, key, mode, true, ref previousBlock, ref previousPlainBlock);
+                byte[] encrypted = ProcessBlockMode(buffer, prepared, mode, true, ref previousBlock, ref previousPlainBlock);
 
                 await WriteAndHashAsync(output, hmac, encrypted, cancellationToken);
                 blockIndex += (ulong)(buffer.Length / BlockSize);
@@ -64,7 +65,7 @@ public static class FileCryptoService{
                 await input.ReadExactlyAsync(lastBuffer, cancellationToken);
 
             byte[] padded = PaddingService.AddPadding(lastBuffer, BlockSize, paddingMode);
-            byte[] encryptedLast = ProcessBlockMode(padded, cipher, key, mode, true, ref previousBlock, ref previousPlainBlock);
+            byte[] encryptedLast = ProcessBlockMode(padded, prepared, mode, true, ref previousBlock, ref previousPlainBlock);
 
             await WriteAndHashAsync(output, hmac, encryptedLast, cancellationToken);
         }
@@ -75,7 +76,7 @@ public static class FileCryptoService{
 
                 await input.ReadExactlyAsync(buffer, cancellationToken);
 
-                byte[] encrypted = ProcessStreamMode(buffer, cipher, key, mode, true, iv, ref previousBlock, ref blockIndex);
+                byte[] encrypted = ProcessStreamMode(buffer, prepared, mode, true, iv, ref previousBlock, ref blockIndex);
 
                 await WriteAndHashAsync(output, hmac, encrypted, cancellationToken);
             }
@@ -152,6 +153,7 @@ public static class FileCryptoService{
 
         await using FileStream output = new(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, BufferSize, true);
 
+        using var prepared = cipher.Prepare(key);
         byte[] previousBlock = iv == null ? new byte[BlockSize] : (byte[])iv.Clone();
         byte[] previousPlainBlock = new byte[BlockSize];
         ulong blockIndex = 0;
@@ -170,7 +172,7 @@ public static class FileCryptoService{
                 byte[] buffer = new byte[BufferSize];
                 await input.ReadExactlyAsync(buffer, cancellationToken);
 
-                byte[] decrypted = ProcessBlockMode(buffer, cipher, key, mode, false, ref previousBlock, ref previousPlainBlock);
+                byte[] decrypted = ProcessBlockMode(buffer, prepared, mode, false, ref previousBlock, ref previousPlainBlock);
 
                 await output.WriteAsync(decrypted, cancellationToken);
 
@@ -183,7 +185,7 @@ public static class FileCryptoService{
 
             await input.ReadExactlyAsync(lastBuffer, cancellationToken);
 
-            byte[] decryptedLast = ProcessBlockMode(lastBuffer, cipher, key, mode, false, ref previousBlock, ref previousPlainBlock);
+            byte[] decryptedLast = ProcessBlockMode(lastBuffer, prepared, mode, false, ref previousBlock, ref previousPlainBlock);
 
             if (paddingMode == PaddingMode.Zeros){
                 long bytesToWrite = originalLength - writtenLength;
@@ -205,7 +207,7 @@ public static class FileCryptoService{
 
                 await input.ReadExactlyAsync(buffer, cancellationToken);
 
-                byte[] decrypted = ProcessStreamMode(buffer, cipher, key, mode, false, iv, ref previousBlock, ref blockIndex);
+                byte[] decrypted = ProcessStreamMode(buffer, prepared, mode, false, iv, ref previousBlock, ref blockIndex);
 
                 await output.WriteAsync(decrypted, cancellationToken);
                 remainingCiphertext -= count;
@@ -252,7 +254,7 @@ public static class FileCryptoService{
         hmac.AppendData(data);
     }
 
-    private static byte[] ProcessBlockMode(byte[] data, ISymmetricCipher cipher, byte[] key, EncryptionMode mode, bool encrypting, ref byte[] previousBlock, ref byte[] previousPlainBlock){
+    private static byte[] ProcessBlockMode(byte[] data, PreparedCipher cipher, EncryptionMode mode, bool encrypting, ref byte[] previousBlock, ref byte[] previousPlainBlock){
         byte[] result = new byte[data.Length];
 
         for (int offset = 0; offset < data.Length; offset += BlockSize){
@@ -260,28 +262,28 @@ public static class FileCryptoService{
             byte[] processed;
 
             if (mode == EncryptionMode.ECB){
-                processed = encrypting ? cipher.EncryptBlock(block, key) : cipher.DecryptBlock(block, key);
+                processed = encrypting ? cipher.EncryptBlock(block) : cipher.DecryptBlock(block);
             }
             else if (mode == EncryptionMode.CBC){
                 if (encrypting){
-                    processed = cipher.EncryptBlock(Xor(block, previousBlock), key);
+                    processed = cipher.EncryptBlock(Xor(block, previousBlock));
                     previousBlock = processed;
                 }
                 else{
-                    processed = Xor(cipher.DecryptBlock(block, key), previousBlock);
+                    processed = Xor(cipher.DecryptBlock(block), previousBlock);
                     previousBlock = block;
                 }
             }
             else{
                 if (encrypting){
                     byte[] mixed = Xor(Xor(block, previousPlainBlock), previousBlock);
-                    processed = cipher.EncryptBlock(mixed, key);
+                    processed = cipher.EncryptBlock(mixed);
 
                     previousPlainBlock = block;
                     previousBlock = processed;
                 }
                 else{
-                    processed = Xor(Xor(cipher.DecryptBlock(block, key), previousPlainBlock), previousBlock);
+                    processed = Xor(Xor(cipher.DecryptBlock(block), previousPlainBlock), previousBlock);
 
                     previousPlainBlock = processed;
                     previousBlock = block;
@@ -294,7 +296,7 @@ public static class FileCryptoService{
         return result;
     }
 
-    private static byte[] ProcessStreamMode(byte[] data, ISymmetricCipher cipher, byte[] key, EncryptionMode mode, bool encrypting, byte[]? iv, ref byte[] previousBlock, ref ulong blockIndex){
+    private static byte[] ProcessStreamMode(byte[] data, PreparedCipher cipher, EncryptionMode mode, bool encrypting, byte[]? iv, ref byte[] previousBlock, ref ulong blockIndex){
         byte[] result = new byte[data.Length];
 
         for (int offset = 0; offset < data.Length; offset += BlockSize){
@@ -303,17 +305,17 @@ public static class FileCryptoService{
             byte[] gamma;
 
             if (mode == EncryptionMode.CFB){
-                gamma = cipher.EncryptBlock(previousBlock, key);
+                gamma = cipher.EncryptBlock(previousBlock);
             }
             else if (mode == EncryptionMode.OFB){
-                previousBlock = cipher.EncryptBlock(previousBlock, key);
+                previousBlock = cipher.EncryptBlock(previousBlock);
                 gamma = previousBlock;
             }
             else if (mode == EncryptionMode.CTR){
-                gamma = cipher.EncryptBlock(CounterAt(iv!, blockIndex), key);
+                gamma = cipher.EncryptBlock(CounterAt(iv!, blockIndex));
             }
             else{
-                gamma = cipher.EncryptBlock(RandomDeltaBlockAt(iv!, blockIndex), key);
+                gamma = cipher.EncryptBlock(RandomDeltaBlockAt(iv!, blockIndex));
             }
 
             byte[] processed = Xor(block, gamma);

@@ -7,6 +7,14 @@ public class SerpentCipher : ISymmetricCipher{
     public byte AlgorithmId => 2;
     private const int BlockSize = 16;
 
+    PreparedCipher ISymmetricCipher.Prepare(byte[] key){
+        var keys = SerpentKeySchedule.Generate(key);
+        return new PreparedCipher(block => EncryptBlock(block, keys), block => DecryptBlock(block, keys), () => {
+            foreach (uint[] round in keys)
+                Array.Clear(round);
+        });
+    }
+
     public byte[] EncryptBlock(byte[] plaintext, byte[] key){
         if (plaintext == null)
             throw new ArgumentNullException(nameof(plaintext), "Исходный блок не может быть пустым");
@@ -17,8 +25,10 @@ public class SerpentCipher : ISymmetricCipher{
         if (plaintext.Length != BlockSize)
             throw new ArgumentException("Размер исходного блока должен составлять 16 байт", nameof(plaintext));
 
-        uint[][] roundKeys = SerpentKeySchedule.Generate(key);
+        return EncryptBlock(plaintext, SerpentKeySchedule.Generate(key));
+    }
 
+    private static byte[] EncryptBlock(byte[] plaintext, uint[][] roundKeys){
         uint x0 = BinaryPrimitives.ReadUInt32LittleEndian(plaintext.AsSpan(0, 4));
         uint x1 = BinaryPrimitives.ReadUInt32LittleEndian(plaintext.AsSpan(4, 4));
         uint x2 = BinaryPrimitives.ReadUInt32LittleEndian(plaintext.AsSpan(8, 4));
@@ -62,8 +72,10 @@ public class SerpentCipher : ISymmetricCipher{
         if (ciphertext.Length != BlockSize)
             throw new ArgumentException("Размер зашифрованного блока должен составлять 16 байт", nameof(ciphertext));
 
-        uint[][] roundKeys = SerpentKeySchedule.Generate(key);
+        return DecryptBlock(ciphertext, SerpentKeySchedule.Generate(key));
+    }
 
+    private static byte[] DecryptBlock(byte[] ciphertext, uint[][] roundKeys){
         uint x0 = BinaryPrimitives.ReadUInt32LittleEndian(ciphertext.AsSpan(0, 4));
         uint x1 = BinaryPrimitives.ReadUInt32LittleEndian(ciphertext.AsSpan(4, 4));
         uint x2 = BinaryPrimitives.ReadUInt32LittleEndian(ciphertext.AsSpan(8, 4));

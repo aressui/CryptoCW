@@ -8,6 +8,7 @@ public static class ModeProcessor{
 
     public static byte[] Encrypt(byte[] plaintext, ISymmetricCipher cipher, byte[] key, EncryptionMode mode, PaddingMode paddingMode, byte[]? iv = null, ulong? randomDeltaStep = null){
         ValidateInputs(plaintext, cipher, key, mode, paddingMode, iv);
+        using var prepared = cipher.Prepare(key);
 
         byte[] data = plaintext;
 
@@ -15,13 +16,13 @@ public static class ModeProcessor{
             data = PaddingService.AddPadding(plaintext, BlockSize, paddingMode);
 
         return mode switch{
-            EncryptionMode.ECB => ProcessECB(data, cipher, key, true),
-            EncryptionMode.CBC => ProcessCBC(data, cipher, key, iv!, true),
-            EncryptionMode.PCBC => ProcessPCBC(data, cipher, key, iv!, true),
-            EncryptionMode.CFB => ProcessCFB(data, cipher, key, iv!, true),
-            EncryptionMode.OFB => ProcessOFB(data, cipher, key, iv!),
-            EncryptionMode.CTR => ProcessCTR(data, cipher, key, iv!),
-            EncryptionMode.RandomDelta => ProcessRandomDelta(data, cipher, key, iv!, randomDeltaStep),
+            EncryptionMode.ECB => ProcessECB(data, prepared, true),
+            EncryptionMode.CBC => ProcessCBC(data, prepared, iv!, true),
+            EncryptionMode.PCBC => ProcessPCBC(data, prepared, iv!, true),
+            EncryptionMode.CFB => ProcessCFB(data, prepared, iv!, true),
+            EncryptionMode.OFB => ProcessOFB(data, prepared, iv!),
+            EncryptionMode.CTR => ProcessCTR(data, prepared, iv!),
+            EncryptionMode.RandomDelta => ProcessRandomDelta(data, prepared, iv!, randomDeltaStep),
             _ => throw new ArgumentException("Неизвестный режим шифрования", nameof(mode))
         };
     }
@@ -32,14 +33,15 @@ public static class ModeProcessor{
         if (NeedsPadding(mode) && ciphertext.Length % BlockSize != 0)
             throw new ArgumentException("Размер зашифрованных данных должен быть кратен размеру блока", nameof(ciphertext));
 
+        using var prepared = cipher.Prepare(key);
         byte[] result = mode switch{
-            EncryptionMode.ECB => ProcessECB(ciphertext, cipher, key, false),
-            EncryptionMode.CBC => ProcessCBC(ciphertext, cipher, key, iv!, false),
-            EncryptionMode.PCBC => ProcessPCBC(ciphertext, cipher, key, iv!, false),
-            EncryptionMode.CFB => ProcessCFB(ciphertext, cipher, key, iv!, false),
-            EncryptionMode.OFB => ProcessOFB(ciphertext, cipher, key, iv!),
-            EncryptionMode.CTR => ProcessCTR(ciphertext, cipher, key, iv!),
-            EncryptionMode.RandomDelta => ProcessRandomDelta(ciphertext, cipher, key, iv!, randomDeltaStep),
+            EncryptionMode.ECB => ProcessECB(ciphertext, prepared, false),
+            EncryptionMode.CBC => ProcessCBC(ciphertext, prepared, iv!, false),
+            EncryptionMode.PCBC => ProcessPCBC(ciphertext, prepared, iv!, false),
+            EncryptionMode.CFB => ProcessCFB(ciphertext, prepared, iv!, false),
+            EncryptionMode.OFB => ProcessOFB(ciphertext, prepared, iv!),
+            EncryptionMode.CTR => ProcessCTR(ciphertext, prepared, iv!),
+            EncryptionMode.RandomDelta => ProcessRandomDelta(ciphertext, prepared, iv!, randomDeltaStep),
             _ => throw new ArgumentException("Неизвестный режим шифрования", nameof(mode))
         };
 
@@ -49,12 +51,12 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessECB(byte[] data, ISymmetricCipher cipher, byte[] key, bool encrypting){
+    private static byte[] ProcessECB(byte[] data, PreparedCipher cipher, bool encrypting){
         byte[] result = new byte[data.Length];
 
         for (int offset = 0; offset < data.Length; offset += BlockSize){
             byte[] block = GetBlock(data, offset);
-            byte[] processed = encrypting ? cipher.EncryptBlock(block, key) : cipher.DecryptBlock(block, key);
+            byte[] processed = encrypting ? cipher.EncryptBlock(block) : cipher.DecryptBlock(block);
 
             SetBlock(result, offset, processed);
         }
@@ -62,7 +64,7 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessCBC(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv, bool encrypting){
+    private static byte[] ProcessCBC(byte[] data, PreparedCipher cipher, byte[] iv, bool encrypting){
         byte[] result = new byte[data.Length];
         byte[] previousBlock = (byte[])iv.Clone();
 
@@ -70,12 +72,12 @@ public static class ModeProcessor{
             byte[] block = GetBlock(data, offset);
 
             if (encrypting){
-                byte[] encrypted = cipher.EncryptBlock(Xor(block, previousBlock), key);
+                byte[] encrypted = cipher.EncryptBlock(Xor(block, previousBlock));
                 SetBlock(result, offset, encrypted);
                 previousBlock = encrypted;
             }
             else{
-                byte[] decrypted = cipher.DecryptBlock(block, key);
+                byte[] decrypted = cipher.DecryptBlock(block);
                 byte[] plain = Xor(decrypted, previousBlock);
                 SetBlock(result, offset, plain);
                 previousBlock = block;
@@ -85,7 +87,7 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessPCBC(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv, bool encrypting){
+    private static byte[] ProcessPCBC(byte[] data, PreparedCipher cipher, byte[] iv, bool encrypting){
         byte[] result = new byte[data.Length];
         byte[] previousPlainBlock = new byte[BlockSize];
         byte[] previousEncryptedBlock = (byte[])iv.Clone();
@@ -95,7 +97,7 @@ public static class ModeProcessor{
 
             if (encrypting){
                 byte[] mixed = Xor(Xor(block, previousPlainBlock), previousEncryptedBlock);
-                byte[] encrypted = cipher.EncryptBlock(mixed, key);
+                byte[] encrypted = cipher.EncryptBlock(mixed);
 
                 SetBlock(result, offset, encrypted);
 
@@ -103,7 +105,7 @@ public static class ModeProcessor{
                 previousEncryptedBlock = encrypted;
             }
             else{
-                byte[] decrypted = cipher.DecryptBlock(block, key);
+                byte[] decrypted = cipher.DecryptBlock(block);
                 byte[] plain = Xor(Xor(decrypted, previousPlainBlock), previousEncryptedBlock);
 
                 SetBlock(result, offset, plain);
@@ -116,12 +118,12 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessCFB(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv, bool encrypting){
+    private static byte[] ProcessCFB(byte[] data, PreparedCipher cipher, byte[] iv, bool encrypting){
         byte[] result = new byte[data.Length];
         byte[] previousBlock = (byte[])iv.Clone();
 
         for (int offset = 0; offset < data.Length; offset += BlockSize){
-            byte[] gamma = cipher.EncryptBlock(previousBlock, key);
+            byte[] gamma = cipher.EncryptBlock(previousBlock);
             byte[] block = GetBlock(data, offset);
             byte[] processed = Xor(block, gamma);
 
@@ -134,12 +136,12 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessOFB(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv){
+    private static byte[] ProcessOFB(byte[] data, PreparedCipher cipher, byte[] iv){
         byte[] result = new byte[data.Length];
         byte[] previousBlock = (byte[])iv.Clone();
 
         for (int offset = 0; offset < data.Length; offset += BlockSize){
-            previousBlock = cipher.EncryptBlock(previousBlock, key);
+            previousBlock = cipher.EncryptBlock(previousBlock);
 
             byte[] block = GetBlock(data, offset);
             SetBlock(result, offset, Xor(block, previousBlock));
@@ -148,12 +150,12 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessCTR(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv){
+    private static byte[] ProcessCTR(byte[] data, PreparedCipher cipher, byte[] iv){
         byte[] result = new byte[data.Length];
 
         for (int offset = 0, blockIndex = 0; offset < data.Length; offset += BlockSize, blockIndex++){
             byte[] counter = CounterAt(iv, (ulong)blockIndex);
-            byte[] gamma = cipher.EncryptBlock(counter, key);
+            byte[] gamma = cipher.EncryptBlock(counter);
             byte[] block = GetBlock(data, offset);
 
             SetBlock(result, offset, Xor(block, gamma));
@@ -162,7 +164,7 @@ public static class ModeProcessor{
         return result;
     }
 
-    private static byte[] ProcessRandomDelta(byte[] data, ISymmetricCipher cipher, byte[] key, byte[] iv, ulong? randomDeltaStep){
+    private static byte[] ProcessRandomDelta(byte[] data, PreparedCipher cipher, byte[] iv, ulong? randomDeltaStep){
         byte[] result = new byte[data.Length];
         int half = BlockSize / 2;
 
@@ -171,7 +173,7 @@ public static class ModeProcessor{
 
         for (int offset = 0, blockIndex = 0; offset < data.Length; offset += BlockSize, blockIndex++){
             byte[] deltaBlock = RandomDeltaBlockAt(iv, randomDeltaStart, step, (ulong)blockIndex);
-            byte[] gamma = cipher.EncryptBlock(deltaBlock, key);
+            byte[] gamma = cipher.EncryptBlock(deltaBlock);
             byte[] block = GetBlock(data, offset);
 
             SetBlock(result, offset, Xor(block, gamma));
