@@ -4,6 +4,7 @@ using Crypto.Abstractions;
 namespace Crypto.Serpent;
 
 public class SerpentCipher : ISymmetricCipher{
+    public byte AlgorithmId => 2;
     private const int BlockSize = 16;
 
     public byte[] EncryptBlock(byte[] plaintext, byte[] key){

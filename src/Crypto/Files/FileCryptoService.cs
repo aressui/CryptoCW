@@ -10,8 +10,8 @@ namespace Crypto.Files;
 
 public static class FileCryptoService{
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("CRYP");
-    private const byte Version = 1;
-    private const int HeaderSize = 24;
+    private const byte Version = 2;
+    private const int HeaderSize = 25;
     private const int MacSize = 32;
     private const int BlockSize = 16;
     private const int BufferSize = 64 * 1024;
@@ -26,7 +26,7 @@ public static class FileCryptoService{
         byte[]? iv = mode == EncryptionMode.ECB ? null : RandomNumberGenerator.GetBytes(BlockSize);
 
         long ciphertextLength = CalculateCiphertextLength(originalLength, mode, paddingMode);
-        byte[] header = CreateHeader(mode, paddingMode, iv?.Length ?? 0, originalLength, ciphertextLength);
+        byte[] header = CreateHeader(cipher.AlgorithmId, mode, paddingMode, iv?.Length ?? 0, originalLength, ciphertextLength);
 
         byte[] macKey = GenerateMacKey(key);
 
@@ -115,6 +115,10 @@ public static class FileCryptoService{
         EncryptionMode mode = (EncryptionMode)header[5];
         PaddingMode paddingMode = (PaddingMode)header[6];
         int ivLength = header[7];
+        byte algorithmId = header[8];
+
+        if (algorithmId != cipher.AlgorithmId)
+            throw new CryptographicException("Выбран неправильный алгоритм шифрования");
 
         if (!Enum.IsDefined(mode))
             throw new ArgumentException("Неизвестный режим шифрования");
@@ -122,8 +126,8 @@ public static class FileCryptoService{
         if (!Enum.IsDefined(paddingMode))
             throw new ArgumentException("Неизвестный режим набивки");
 
-        long originalLength = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(8, 8));
-        long ciphertextLength = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(16, 8));
+        long originalLength = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(9, 8));
+        long ciphertextLength = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(17, 8));
 
         if (originalLength < 0 || ciphertextLength < 0)
             throw new ArgumentException("Некорректный размер файла");
@@ -324,7 +328,7 @@ public static class FileCryptoService{
         return result;
     }
 
-    private static byte[] CreateHeader(EncryptionMode mode, PaddingMode paddingMode, int ivLength, long originalLength, long ciphertextLength){
+    private static byte[] CreateHeader(byte algorithmId, EncryptionMode mode, PaddingMode paddingMode, int ivLength, long originalLength, long ciphertextLength){
         byte[] header = new byte[HeaderSize];
 
         Array.Copy(Magic, header, Magic.Length);
@@ -333,9 +337,10 @@ public static class FileCryptoService{
         header[5] = (byte)mode;
         header[6] = (byte)paddingMode;
         header[7] = (byte)ivLength;
+        header[8] = algorithmId;
 
-        BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(8, 8), originalLength);
-        BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(16, 8), ciphertextLength);
+        BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(9, 8), originalLength);
+        BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(17, 8), ciphertextLength);
 
         return header;
     }

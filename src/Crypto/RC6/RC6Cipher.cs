@@ -6,6 +6,7 @@ namespace Crypto.RC6;
 public class RC6Cipher : ISymmetricCipher{
     private const int BlockSize = 16;
     private const int Rounds = 20;
+    public byte AlgorithmId => 1;
 
     public byte[] EncryptBlock(byte[] plaintext, byte[] key){
         if (plaintext == null)
