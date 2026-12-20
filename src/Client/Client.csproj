@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="App.Tests" />
     <ProjectReference Include="..\Crypto\Crypto.csproj" />
   </ItemGroup>
 

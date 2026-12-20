@@ -13,21 +13,30 @@ public class FileRepository{
         Directory.CreateDirectory(_rootPath);
     }
 
-    public async Task<StoredFile> SaveAsync(Guid userId, string fileName, Stream content){
+    public async Task<StoredFile?> SaveAsync(Guid userId, Guid id, string fileName, Stream content){
+        string userDirectory = GetUserDirectory(userId);
+        string storagePath = GetStoragePath(userId, id);
+        string metadataPath = Path.Combine(userDirectory, id + ".json");
+        string temporaryPath = Path.Combine(userDirectory, Guid.NewGuid() + ".tmp");
+        bool created = false;
+
         await _semaphore.WaitAsync();
-
-        string? storagePath = null;
-        string? metadataPath = null;
-
         try{
-            string userDirectory = GetUserDirectory(userId);
             Directory.CreateDirectory(userDirectory);
+            if (File.Exists(metadataPath) || File.Exists(storagePath)){
+                StoredFile? existing = await FindAsync(userId, id);
+                if (existing == null || existing.FileName != Path.GetFileName(fileName))
+                    return null;
 
-            Guid id = Guid.NewGuid();
-            storagePath = GetStoragePath(userId, id);
-            metadataPath = Path.Combine(userDirectory, id + ".json");
+                await using FileStream saved = File.OpenRead(storagePath);
+                if (!await SameContentAsync(saved, content))
+                    return null;
+
+                return existing;
+            }
 
             await using (FileStream fileStream = new(storagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None)){
+                created = true;
                 await content.CopyToAsync(fileStream);
             }
 
@@ -40,24 +49,34 @@ public class FileRepository{
                 UploadedAt = DateTime.UtcNow
             };
 
-            string json = JsonSerializer.Serialize(file);
-            await File.WriteAllTextAsync(metadataPath, json);
-
+            await File.WriteAllTextAsync(temporaryPath, JsonSerializer.Serialize(file));
+            File.Move(temporaryPath, metadataPath);
             return file;
         }
         catch{
-            if (storagePath != null && File.Exists(storagePath)){
+            if (created){
                 File.Delete(storagePath);
+                File.Delete(temporaryPath);
             }
-
-            if (metadataPath != null && File.Exists(metadataPath)){
-                File.Delete(metadataPath);
-            }
-
             throw;
         }
         finally{
             _semaphore.Release();
+        }
+    }
+
+    private static async Task<bool> SameContentAsync(Stream saved, Stream content){
+        byte[] left = new byte[65536];
+        byte[] right = new byte[65536];
+
+        while (true){
+            int count = await saved.ReadAsync(left);
+            if (count == 0)
+                return await content.ReadAsync(right) == 0;
+
+            int read = await content.ReadAtLeastAsync(right.AsMemory(0, count), count, throwOnEndOfStream: false);
+            if (read != count || !left.AsSpan(0, count).SequenceEqual(right.AsSpan(0, read)))
+                return false;
         }
     }
 
@@ -74,26 +93,12 @@ public class FileRepository{
             List<StoredFile> files = new();
 
             foreach (string metadataPath in Directory.GetFiles(userDirectory, "*.json")){
-                StoredFile? file = await ReadMetadataAsync(metadataPath);
-
-                if (file == null || file.UserId != userId){
+                if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(metadataPath), "D", out Guid id))
                     continue;
-                }
 
-                string metadataId = Path.GetFileNameWithoutExtension(metadataPath);
-
-                if (!Guid.TryParse(metadataId, out Guid parsedId) || parsedId != file.Id){
-                    continue;
-                }
-
-                string storagePath = GetStoragePath(userId, file.Id);
-
-                if (!File.Exists(storagePath)){
-                    continue;
-                }
-
-                file.StoragePath = storagePath;
-                files.Add(file);
+                StoredFile? file = await FindAsync(userId, id);
+                if (file != null)
+                    files.Add(file);
             }
 
             return files.OrderByDescending(file => file.UploadedAt).ToList();
@@ -107,30 +112,29 @@ public class FileRepository{
         await _semaphore.WaitAsync();
 
         try{
-            string metadataPath = Path.Combine(GetUserDirectory(userId), fileId + ".json");
-
-            if (!File.Exists(metadataPath)){
-                return null;
-            }
-
-            StoredFile? file = await ReadMetadataAsync(metadataPath);
-
-            if (file == null || file.UserId != userId || file.Id != fileId){
-                return null;
-            }
-
-            string storagePath = GetStoragePath(userId, fileId);
-
-            if (!File.Exists(storagePath)){
-                return null;
-            }
-
-            file.StoragePath = storagePath;
-            return file;
+            return await FindAsync(userId, fileId);
         }
         finally{
             _semaphore.Release();
         }
+    }
+
+    private async Task<StoredFile?> FindAsync(Guid userId, Guid fileId){
+        string metadataPath = Path.Combine(GetUserDirectory(userId), fileId + ".json");
+        if (!File.Exists(metadataPath))
+            return null;
+
+        StoredFile? file = await ReadMetadataAsync(metadataPath);
+        if (file == null || file.UserId != userId || file.Id != fileId)
+            return null;
+
+        FileInfo storage = new(GetStoragePath(userId, fileId));
+        if (!storage.Exists)
+            return null;
+
+        file.StoragePath = storage.FullName;
+        file.Size = storage.Length;
+        return file;
     }
 
     public async Task<bool> DeleteAsync(Guid userId, Guid fileId){

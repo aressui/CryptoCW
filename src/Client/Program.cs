@@ -1,4 +1,5 @@
-﻿using System.Net.Http.Headers;
+﻿using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Crypto.Abstractions;
@@ -12,7 +13,8 @@ namespace Client;
 
 public class Program{
     private static readonly HttpClient Http = new(){
-        BaseAddress = new Uri("http://localhost:5288/")
+        BaseAddress = new Uri("http://localhost:5288/"),
+        Timeout = Timeout.InfiniteTimeSpan
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -20,44 +22,74 @@ public class Program{
     private static string token = string.Empty;
     private static string login = string.Empty;
 
+    private static long maxFileBytes;
+    private static readonly Dictionary<(string Login, string Path), Guid> pending = new();
+
     public static async Task Main(){
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         Console.WriteLine("CryptoCW Client");
 
-        while (string.IsNullOrEmpty(token)){
-            Console.WriteLine();
-            Console.WriteLine("1. Регистрация");
-            Console.WriteLine("2. Вход");
-            Console.WriteLine("0. Выход");
-
-            string choice = ReadValue("Выберите действие: ");
-
+        while (true){
             try{
-                if (choice == "1")
-                    await RegisterAsync();
-                else if (choice == "2")
-                    await LoginAsync();
-                else if (choice == "0")
+                if (string.IsNullOrEmpty(token)){
+                    Console.WriteLine();
+                    Console.WriteLine("1. Регистрация");
+                    Console.WriteLine("2. Вход");
+                    Console.WriteLine("0. Выход");
+
+                    string choice = ReadValue("Выберите действие: ");
+                    if (choice == "1")
+                        await RegisterAsync();
+                    else if (choice == "2")
+                        await LoginAsync();
+                    else if (choice == "0")
+                        return;
+                    else
+                        Console.WriteLine("Неизвестная команда");
+                }
+                else if (!await RunMenuAsync())
                     return;
-                else
-                    Console.WriteLine("Неизвестная команда");
+            }
+            catch (InputClosedException){
+                return;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized){
+                ClearSession();
+                Console.WriteLine("Сессия истекла. Войдите заново");
+            }
+            catch (OperationCanceledException){
+                Console.WriteLine("Сервер не ответил вовремя. Повторите операцию");
+            }
+            catch (HttpRequestException ex){
+                Console.WriteLine(ex.StatusCode == null ? "Не удалось связаться с сервером" : ex.Message);
+            }
+            catch (UnauthorizedAccessException){
+                Console.WriteLine("Нет доступа к файлу или каталогу");
+            }
+            catch (PathTooLongException){
+                Console.WriteLine("Путь к файлу слишком длинный");
             }
             catch (Exception exception){
                 Console.WriteLine($"Ошибка: {exception.Message}");
             }
         }
+    }
 
-        await RunMenuAsync();
+    private static void ClearSession(){
+        token = string.Empty;
+        login = string.Empty;
+        maxFileBytes = 0;
     }
 
     private static async Task RegisterAsync(){
         string userLogin = ReadValue("Логин: ");
         string password = ReadPassword("Пароль: ");
 
+        using CancellationTokenSource timeout = new(FileTransfer.IdleTimeout);
         using HttpResponseMessage response = await Http.PostAsJsonAsync("api/auth/register", new{
             login = userLogin,
             password
-        });
+        }, timeout.Token);
 
         string result = await response.Content.ReadAsStringAsync();
 
@@ -73,15 +105,17 @@ public class Program{
         string userLogin = ReadValue("Логин: ");
         string password = ReadPassword("Пароль: ");
 
+        using CancellationTokenSource timeout = new(FileTransfer.IdleTimeout);
         using HttpResponseMessage response = await Http.PostAsJsonAsync("api/auth/login", new{
             login = userLogin,
             password
-        });
+        }, timeout.Token);
 
         string result = await response.Content.ReadAsStringAsync();
 
         if (!response.IsSuccessStatusCode){
-            Console.WriteLine($"Ошибка входа: {GetErrorMessage(result)}");
+            Console.WriteLine(response.StatusCode == HttpStatusCode.Unauthorized
+                ? "Неверный логин или пароль" : $"Ошибка входа: {GetErrorMessage(result)}");
             return;
         }
 
@@ -94,44 +128,39 @@ public class Program{
 
         token = auth.Token;
         login = auth.Login;
+        maxFileBytes = auth.MaxFileBytes;
 
         Console.WriteLine($"Вы вошли как {login}");
         Console.WriteLine($"Срок действия токена: {auth.ExpiresAt.ToLocalTime()}");
     }
 
-    private static async Task RunMenuAsync(){
-        while (!string.IsNullOrEmpty(token)){
-            Console.WriteLine();
-            Console.WriteLine($"Пользователь: {login}");
-            Console.WriteLine("1. Зашифровать файл и загрузить на сервер");
-            Console.WriteLine("2. Показать мои файлы");
-            Console.WriteLine("3. Скачать и расшифровать файл");
-            Console.WriteLine("4. Удалить файл");
-            Console.WriteLine("5. Выйти из аккаунта");
-            Console.WriteLine("0. Завершить работу");
+    private static async Task<bool> RunMenuAsync(){
+        Console.WriteLine();
+        Console.WriteLine($"Пользователь: {login}");
+        Console.WriteLine("1. Зашифровать файл и загрузить на сервер");
+        Console.WriteLine("2. Показать мои файлы");
+        Console.WriteLine("3. Скачать и расшифровать файл");
+        Console.WriteLine("4. Удалить файл");
+        Console.WriteLine("5. Выйти из аккаунта");
+        Console.WriteLine("0. Завершить работу");
 
-            string choice = ReadValue("Выберите действие: ");
+        string choice = ReadValue("Выберите действие: ");
 
-            try{
-                if (choice == "1")
-                    await EncryptAndUploadAsync();
-                else if (choice == "2")
-                    await ListFilesAsync();
-                else if (choice == "3")
-                    await DownloadAndDecryptAsync();
-                else if (choice == "4")
-                    await DeleteFileAsync();
-                else if (choice == "5")
-                    await LogoutAsync();
-                else if (choice == "0")
-                    return;
-                else
-                    Console.WriteLine("Неизвестная команда");
-            }
-            catch (Exception exception){
-                Console.WriteLine($"Ошибка: {exception.Message}");
-            }
-        }
+        if (choice == "1")
+            await EncryptAndUploadAsync();
+        else if (choice == "2")
+            await ListFilesAsync();
+        else if (choice == "3")
+            await DownloadAndDecryptAsync();
+        else if (choice == "4")
+            await DeleteFileAsync();
+        else if (choice == "5")
+            await LogoutAsync();
+        else if (choice == "0")
+            return false;
+        else
+            Console.WriteLine("Неизвестная команда");
+        return true;
     }
 
     private static async Task EncryptAndUploadAsync(){
@@ -140,6 +169,20 @@ public class Program{
         if (!File.Exists(inputPath)){
             Console.WriteLine("Файл не найден");
             return;
+        }
+
+        if (maxFileBytes > 0 && new FileInfo(inputPath).Length > maxFileBytes){
+            Console.WriteLine($"Размер файла превышает лимит {maxFileBytes / 1048576} МиБ");
+            return;
+        }
+
+        var operation = (login, Path.GetFullPath(inputPath));
+        if (pending.TryGetValue(operation, out Guid previous)){
+            if (await ConfirmUploadAsync(previous)){
+                pending.Remove(operation);
+                Console.WriteLine("Предыдущая загрузка подтверждена. Для новой копии выберите файл ещё раз");
+                return;
+            }
         }
 
         ISymmetricCipher cipher = SelectCipher();
@@ -158,30 +201,36 @@ public class Program{
             Console.WriteLine("Шифрование завершено");
             Console.WriteLine("Загрузка на сервер...");
 
-            using HttpRequestMessage request = CreateRequest(HttpMethod.Post, "api/files");
-            using MultipartFormDataContent form = new();
-            await using FileStream fileStream = File.OpenRead(encryptedPath);
-            using StreamContent fileContent = new(fileStream);
+            Guid id = previous == Guid.Empty ? Guid.NewGuid() : previous;
+            pending[operation] = id;
 
-            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            form.Add(fileContent, "file", $"{Path.GetFileName(inputPath)}.cryp");
-            request.Content = form;
+            try{
+                using HttpRequestMessage request = CreateRequest(HttpMethod.Post, "api/files");
+                string name = Path.GetFileName(inputPath) + ".cryp";
+                using HttpResponseMessage response = await FileTransfer.UploadAsync(Http, request, encryptedPath, name, id);
+                CheckSession(response);
 
-            using HttpResponseMessage response = await Http.SendAsync(request);
-            string result = await response.Content.ReadAsStringAsync();
+                string result = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode){
+                    pending.Remove(operation);
+                    Console.WriteLine(response.StatusCode == HttpStatusCode.RequestEntityTooLarge
+                        ? "Слишком большой файл для сервера" : $"Ошибка загрузки: {GetErrorMessage(result)}");
+                    return;
+                }
 
-            if (!response.IsSuccessStatusCode){
-                Console.WriteLine($"Ошибка загрузки: {GetErrorMessage(result)}");
-                return;
+                UploadResponse? uploaded = JsonSerializer.Deserialize<UploadResponse>(result, JsonOptions);
+                if (uploaded == null || uploaded.Id == Guid.Empty)
+                    throw new JsonException();
+
+                pending.Remove(operation);
+                ShowUploaded(uploaded.Id, uploaded.FileName, uploaded.Size);
             }
-
-            UploadResponse? uploaded = JsonSerializer.Deserialize<UploadResponse>(result, JsonOptions);
-
-            Console.WriteLine("Файл успешно загружен");
-            if (uploaded != null){
-                Console.WriteLine($"ID: {uploaded.Id}");
-                Console.WriteLine($"Имя: {uploaded.FileName}");
-                Console.WriteLine($"Размер: {uploaded.Size} байт");
+            catch (Exception ex) when (ex is HttpRequestException { StatusCode: null } or OperationCanceledException or JsonException or IOException){
+                Console.WriteLine("Ответ на загрузку не получен. Проверяю список файлов");
+                if (await ConfirmUploadAsync(id))
+                    pending.Remove(operation);
+                else
+                    Console.WriteLine("Загрузка не подтверждена. Повторите операцию");
             }
         }
         finally{
@@ -190,20 +239,44 @@ public class Program{
         }
     }
 
-    private static async Task ListFilesAsync(){
+    private static void ShowUploaded(Guid id, string name, long size){
+        Console.WriteLine("Файл успешно загружен");
+        Console.WriteLine($"ID: {id}");
+        Console.WriteLine($"Имя: {name}");
+        Console.WriteLine($"Размер: {size} байт");
+    }
+
+    private static async Task<bool> ConfirmUploadAsync(Guid id){
+        var files = await GetFilesAsync();
+        var file = files.FirstOrDefault(item => item.Id == id);
+        if (file == null)
+            return false;
+
+        ShowUploaded(file.Id, file.FileName, file.Size);
+        return true;
+    }
+
+    private static void CheckSession(HttpResponseMessage response){
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            throw new HttpRequestException("Сессия истекла", null, response.StatusCode);
+    }
+
+    private static async Task<List<StoredFileInfo>> GetFilesAsync(){
         using HttpRequestMessage request = CreateRequest(HttpMethod.Get, "api/files");
-        using HttpResponseMessage response = await Http.SendAsync(request);
+        using CancellationTokenSource timeout = new(FileTransfer.IdleTimeout);
+        using HttpResponseMessage response = await Http.SendAsync(request, timeout.Token);
+        CheckSession(response);
 
         string result = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Ошибка получения списка: {GetErrorMessage(result)}", null, response.StatusCode);
 
-        if (!response.IsSuccessStatusCode){
-            Console.WriteLine($"Ошибка получения списка: {GetErrorMessage(result)}");
-            return;
-        }
+        return JsonSerializer.Deserialize<List<StoredFileInfo>>(result, JsonOptions) ?? throw new JsonException();
+    }
 
-        List<StoredFileInfo>? files = JsonSerializer.Deserialize<List<StoredFileInfo>>(result, JsonOptions);
-
-        if (files == null || files.Count == 0){
+    private static async Task ListFilesAsync(){
+        var files = await GetFilesAsync();
+        if (files.Count == 0){
             Console.WriteLine("На сервере пока нет файлов");
             return;
         }
@@ -247,7 +320,13 @@ public class Program{
             return;
         }
 
-        if (File.Exists(outputPath)){
+        if (Directory.Exists(outputPath)){
+            Console.WriteLine("Укажите имя файла, выбран каталог");
+            return;
+        }
+
+        bool allowOverwrite = File.Exists(outputPath);
+        if (allowOverwrite){
             string overwrite = ReadValue("Файл уже существует. Перезаписать? (да/нет): ");
 
             if (!overwrite.Equals("да", StringComparison.OrdinalIgnoreCase)){
@@ -257,28 +336,23 @@ public class Program{
         }
 
         string encryptedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
-        string decryptedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.tmp");
+        string decryptedPath = Path.Combine(directory, $".cryptocw-{Guid.NewGuid():N}.tmp");
 
         try{
             using HttpRequestMessage request = CreateRequest(HttpMethod.Get, $"api/files/{id}");
-            using HttpResponseMessage response = await Http.SendAsync(request);
-
-            if (!response.IsSuccessStatusCode){
-                string error = await response.Content.ReadAsStringAsync();
-                Console.WriteLine($"Ошибка скачивания: {GetErrorMessage(error)}");
-                return;
-            }
-
             Console.WriteLine("Скачивание файла...");
-
-            await using (FileStream stream = File.Create(encryptedPath)){
-                await response.Content.CopyToAsync(stream);
+            try{
+                await FileTransfer.DownloadAsync(Http, request, encryptedPath);
+            }
+            catch (HttpIOException){
+                Console.WriteLine("Соединение прервано. Файл не сохранён");
+                return;
             }
 
             Console.WriteLine("Расшифрование файла...");
 
             await FileCryptoService.DecryptFileAsync(encryptedPath, decryptedPath, cipher, key);
-            File.Move(decryptedPath, outputPath, true);
+            FileTransfer.Publish(decryptedPath, outputPath, allowOverwrite);
 
             Console.WriteLine($"Файл успешно расшифрован: {outputPath}");
         }
@@ -317,7 +391,9 @@ public class Program{
         }
 
         using HttpRequestMessage request = CreateRequest(HttpMethod.Delete, $"api/files/{id}");
-        using HttpResponseMessage response = await Http.SendAsync(request);
+        using CancellationTokenSource timeout = new(FileTransfer.IdleTimeout);
+        using HttpResponseMessage response = await Http.SendAsync(request, timeout.Token);
+        CheckSession(response);
 
         string result = await response.Content.ReadAsStringAsync();
 
@@ -331,18 +407,20 @@ public class Program{
 
     private static async Task LogoutAsync(){
         using HttpRequestMessage request = CreateRequest(HttpMethod.Post, "api/auth/logout");
-        using HttpResponseMessage response = await Http.SendAsync(request);
-
-        if (!response.IsSuccessStatusCode){
-            string result = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"Ошибка выхода: {GetErrorMessage(result)}");
-            return;
+        using CancellationTokenSource timeout = new(FileTransfer.IdleTimeout);
+        try{
+            using HttpResponseMessage response = await Http.SendAsync(request, timeout.Token);
+            if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Unauthorized)
+                Console.WriteLine("Вы вышли из аккаунта");
+            else
+                Console.WriteLine("Выход выполнен локально. Отзыв токена на сервере не подтверждён");
         }
-
-        token = string.Empty;
-        login = string.Empty;
-
-        Console.WriteLine("Вы вышли из аккаунта");
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException){
+            Console.WriteLine("Выход выполнен локально. Отзыв токена на сервере не подтверждён");
+        }
+        finally{
+            ClearSession();
+        }
     }
 
     private static HttpRequestMessage CreateRequest(HttpMethod method, string path){
@@ -432,26 +510,31 @@ public class Program{
         }
     }
 
+    private sealed class InputClosedException : Exception{}
+
     private static string ReadValue(string message){
         Console.Write(message);
-        return Console.ReadLine()?.Trim() ?? string.Empty;
+        return Console.ReadLine()?.Trim() ?? throw new InputClosedException();
     }
 
     private static string ReadPassword(string message){
         Console.Write(message);
-        string password = string.Empty;
+        if (Console.IsInputRedirected)
+            return Console.ReadLine() ?? throw new InputClosedException();
+
+        var password = new System.Text.StringBuilder();
 
         while (true){
             ConsoleKeyInfo key = Console.ReadKey(true);
 
             if (key.Key == ConsoleKey.Enter){
                 Console.WriteLine();
-                return password;
+                return password.ToString();
             }
 
             if (key.Key == ConsoleKey.Backspace){
                 if (password.Length > 0){
-                    password = password[..^1];
+                    password.Length--;
                     Console.Write("\b \b");
                 }
 
@@ -459,13 +542,13 @@ public class Program{
             }
 
             if (!char.IsControl(key.KeyChar)){
-                password += key.KeyChar;
+                password.Append(key.KeyChar);
                 Console.Write("*");
             }
         }
     }
 
-    private static string GetErrorMessage(string response){
+    internal static string GetErrorMessage(string response){
         if (string.IsNullOrWhiteSpace(response))
             return "Сервер вернул ошибку";
 
@@ -484,6 +567,7 @@ public class Program{
     private class AuthResponse{
         public string Token { get; set; } = string.Empty;
         public string Login { get; set; } = string.Empty;
+        public long MaxFileBytes { get; set; }
         public DateTime ExpiresAt { get; set; }
     }
 

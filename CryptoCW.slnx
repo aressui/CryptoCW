@@ -5,6 +5,7 @@
     <Project Path="src/Server/Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/App.Tests/App.Tests.csproj" />
     <Project Path="tests/Crypto.Tests/Crypto.Tests.csproj" />
   </Folder>
 </Solution>

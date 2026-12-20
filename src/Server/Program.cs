@@ -11,15 +11,40 @@ builder.Services.AddSingleton<PasswordService>();
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<FileRepository>();
 
-builder.WebHost.ConfigureKestrel(options => {
-    options.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
-});
+int maxFileSizeMiB = builder.Configuration.GetValue("MaxFileSizeMiB", 100);
+if (maxFileSizeMiB <= 0)
+    throw new InvalidOperationException("MaxFileSizeMiB должен быть положительным");
+
+long maxFileBytes = maxFileSizeMiB * 1024L * 1024;
+long maxContainerBytes = maxFileBytes + 25 + 16 + 16 + 32;
+long maxRequestBytes = maxContainerBytes + 64 * 1024;
 
 builder.Services.Configure<FormOptions>(options => {
-    options.MultipartBodyLengthLimit = 100 * 1024 * 1024;
+    options.MultipartBodyLengthLimit = maxRequestBytes;
 });
 
 var app = builder.Build();
+
+app.Use(async (context, next) => {
+    try{
+        await next(context);
+    }
+    catch (BadHttpRequestException ex) when (!context.Response.HasStarted){
+        context.Response.StatusCode = ex.StatusCode;
+        string message = ex.StatusCode == 413 ? "Превышен допустимый размер запроса" : "Некорректный запрос";
+        await context.Response.WriteAsJsonAsync(new { message });
+    }
+    catch (InvalidDataException) when (!context.Response.HasStarted){
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        await context.Response.WriteAsJsonAsync(new { message = "Некорректные данные формы" });
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+                               && !context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested){
+        app.Logger.LogError(ex, "Ошибка хранилища");
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        await context.Response.WriteAsJsonAsync(new { message = "Хранилище недоступно. Проверьте права доступа и свободное место на сервере" });
+    }
+});
 
 Guid? GetUserId(HttpRequest request, TokenService tokens){
     string authorization = request.Headers.Authorization.ToString();
@@ -85,7 +110,8 @@ app.MapPost("/api/auth/login", async (LoginRequest request, UserRepository users
     AuthResponse response = new(){
         Token = tokenData.Token,
         Login = user.Login,
-        ExpiresAt = tokenData.ExpiresAt
+        ExpiresAt = tokenData.ExpiresAt,
+        MaxFileBytes = maxFileBytes
     };
 
     return Results.Ok(response);
@@ -136,19 +162,33 @@ app.MapPost("/api/files", async (HttpRequest request, TokenService tokens, FileR
         return Results.BadRequest(new { message = "Ожидается файл в формате multipart/form-data" });
     }
 
-    var form = await request.ReadFormAsync();
+    var limit = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+    if (limit != null && !limit.IsReadOnly)
+        limit.MaxRequestBodySize = maxRequestBytes;
+
+    if (request.ContentLength > maxRequestBytes)
+        return Results.Json(new { message = "Превышен допустимый размер запроса" }, statusCode: 413);
+
+    Guid id = Guid.NewGuid();
+    if (request.Headers.TryGetValue("Idempotency-Key", out var value)
+        && (!Guid.TryParse(value, out id) || id == Guid.Empty))
+        return Results.BadRequest(new { message = "Некорректный идентификатор загрузки" });
+
+    var form = await request.ReadFormAsync(request.HttpContext.RequestAborted);
     IFormFile? uploadedFile = form.Files.GetFile("file");
 
     if (uploadedFile == null || uploadedFile.Length == 0){
         return Results.BadRequest(new { message = "Файл не выбран или он пустой" });
     }
 
-    if (uploadedFile.Length > 100 * 1024 * 1024){
-        return Results.BadRequest(new { message = "Размер файла не должен превышать 100 МБ" });
+    if (uploadedFile.Length > maxContainerBytes){
+        return Results.Json(new { message = "Превышен допустимый размер зашифрованного файла" }, statusCode: 413);
     }
 
     await using Stream stream = uploadedFile.OpenReadStream();
-    StoredFile savedFile = await files.SaveAsync(userId.Value, uploadedFile.FileName, stream);
+    StoredFile? savedFile = await files.SaveAsync(userId.Value, id, uploadedFile.FileName, stream);
+    if (savedFile == null)
+        return Results.Conflict(new { message = "Идентификатор загрузки уже занят другим файлом" });
 
     return Results.Ok(new {
         message = "Файл успешно загружен",
