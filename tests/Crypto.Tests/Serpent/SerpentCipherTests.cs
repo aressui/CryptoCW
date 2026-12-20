@@ -31,6 +31,22 @@ public class SerpentCipherTests{
 
         Assert.Equal(plaintext, decrypted);
     }
+    
+    [Theory]
+    [InlineData("80000000000000000000000000000000", "264E5481EFF42A4606ABDA06C0BFDA3D")]
+    [InlineData("800000000000000000000000000000000000000000000000", "9E274EAD9B737BB21EFCFCA548602689")]
+    [InlineData("8000000000000000000000000000000000000000000000000000000000000000", "A223AA1288463C0E2BE38EBD825616C0")]
+    public void EncryptBlock_WithKnownTestVectors_ReturnsExpectedCiphertext(string keyHex, string expectedHex){
+        byte[] key = Convert.FromHexString(keyHex);
+        byte[] plaintext = new byte[16];
+        byte[] expected = Convert.FromHexString(expectedHex);
+
+        SerpentCipher cipher = new SerpentCipher();
+
+        byte[] ciphertext = cipher.EncryptBlock(plaintext, key);
+
+        Assert.Equal(expected, ciphertext);
+    }
 
     [Fact]
     public void EncryptBlock_WithInvalidBlockSize_ThrowsArgumentException(){

@@ -52,7 +52,7 @@ public class Program{
 
     private static async Task RegisterAsync(){
         string userLogin = ReadValue("Логин: ");
-        string password = ReadValue("Пароль: ");
+        string password = ReadPassword("Пароль: ");
 
         using HttpResponseMessage response = await Http.PostAsJsonAsync("api/auth/register", new{
             login = userLogin,
@@ -71,7 +71,7 @@ public class Program{
 
     private static async Task LoginAsync(){
         string userLogin = ReadValue("Логин: ");
-        string password = ReadValue("Пароль: ");
+        string password = ReadPassword("Пароль: ");
 
         using HttpResponseMessage response = await Http.PostAsJsonAsync("api/auth/login", new{
             login = userLogin,
@@ -135,7 +135,7 @@ public class Program{
     }
 
     private static async Task EncryptAndUploadAsync(){
-        string inputPath = ReadValue("Путь к исходному файлу: ");
+        string inputPath = ReadPathValue("Путь к исходному файлу: ");
 
         if (!File.Exists(inputPath)){
             Console.WriteLine("Файл не найден");
@@ -146,7 +146,7 @@ public class Program{
         byte[] key = ReadKey(cipher is RC6Cipher);
 
         EncryptionMode mode = SelectMode();
-        PaddingMode padding = SelectPadding();
+        PaddingMode padding = mode is EncryptionMode.ECB or EncryptionMode.CBC or EncryptionMode.PCBC ? SelectPadding() : PaddingMode.PKCS7;
 
         string encryptedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
 
@@ -233,7 +233,7 @@ public class Program{
 
         ISymmetricCipher cipher = SelectCipher();
         byte[] key = ReadKey(cipher is RC6Cipher);
-        string outputPath = ReadValue("Путь для сохранения расшифрованного файла: ");
+        string outputPath = ReadPathValue("Путь для сохранения расшифрованного файла: ");
 
         if (string.IsNullOrWhiteSpace(outputPath)){
             Console.WriteLine("Путь не указан");
@@ -257,6 +257,7 @@ public class Program{
         }
 
         string encryptedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        string decryptedPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.tmp");
 
         try{
             using HttpRequestMessage request = CreateRequest(HttpMethod.Get, $"api/files/{id}");
@@ -276,14 +277,28 @@ public class Program{
 
             Console.WriteLine("Расшифрование файла...");
 
-            await FileCryptoService.DecryptFileAsync(encryptedPath, outputPath, cipher, key);
+            await FileCryptoService.DecryptFileAsync(encryptedPath, decryptedPath, cipher, key);
+            File.Move(decryptedPath, outputPath, true);
 
             Console.WriteLine($"Файл успешно расшифрован: {outputPath}");
         }
         finally{
             if (File.Exists(encryptedPath))
                 File.Delete(encryptedPath);
+
+            if (File.Exists(decryptedPath))
+                File.Delete(decryptedPath);
         }
+    }
+
+    private static string ReadPathValue(string message){
+        string path = ReadValue(message);
+
+        if (path.Length >= 2 && path.StartsWith("\"") && path.EndsWith("\"")){
+            path = path[1..^1];
+        }
+
+        return path;
     }
 
     private static async Task DeleteFileAsync(){
@@ -420,6 +435,34 @@ public class Program{
     private static string ReadValue(string message){
         Console.Write(message);
         return Console.ReadLine()?.Trim() ?? string.Empty;
+    }
+
+    private static string ReadPassword(string message){
+        Console.Write(message);
+        string password = string.Empty;
+
+        while (true){
+            ConsoleKeyInfo key = Console.ReadKey(true);
+
+            if (key.Key == ConsoleKey.Enter){
+                Console.WriteLine();
+                return password;
+            }
+
+            if (key.Key == ConsoleKey.Backspace){
+                if (password.Length > 0){
+                    password = password[..^1];
+                    Console.Write("\b \b");
+                }
+
+                continue;
+            }
+
+            if (!char.IsControl(key.KeyChar)){
+                password += key.KeyChar;
+                Console.Write("*");
+            }
+        }
     }
 
     private static string GetErrorMessage(string response){
