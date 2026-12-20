@@ -3,3 +3,5 @@
 .vs/
 *.user
 *.suo
+test-encrypted.bin
+downloaded-encrypted.bin
